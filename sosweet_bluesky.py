@@ -19,7 +19,8 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from urllib.error import HTTPError, URLError
+from http.client import HTTPException
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -33,7 +34,7 @@ QUERIES = ['"this is just to say"', '"so sweet and so cold"', '"which you were p
 
 # Handles to ignore, e.g. "someplumbot.bsky.social". Accounts that label
 # themselves as bots are skipped automatically.
-BLOCKED = {"yokoonobot.bsky.social"}
+BLOCKED = {"yokoonobot.bsky.social", "chrisrabalais.bsky.social"}
 
 
 def is_wcw(text):
@@ -85,10 +86,10 @@ def is_bot(author):
         label['val'] == 'bot' and not label.get('neg') for label in author.get('labels', []))
 
 
-def call(host, method, params=None, body=None, token=None):
+def call(host, method, params=None, body=None, token=None, retry=None):
     """
     Make one Bluesky API request. Reads are retried, because Bluesky's search drops
-    connections now and then. Writes aren't, so a timeout can't cause a double repost;
+    connections now and then. Writes aren't unless retry=True, so a timeout can't cause a double repost;
     the next run picks up anything missed.
     """
     url = f"{host}/xrpc/{method}" + (f"?{urlencode(params)}" if params else "")
@@ -96,7 +97,9 @@ def call(host, method, params=None, body=None, token=None):
     if token:
         headers["Authorization"] = f"Bearer {token}"
     data = json.dumps(body).encode() if body is not None else None
-    attempts = 6 if body is None else 1
+    if retry is None:
+        retry = body is None
+    attempts = 6 if retry else 1
     for attempt in range(attempts):
         try:
             with urlopen(Request(url, data=data, headers=headers), timeout=20) as response:
@@ -104,7 +107,7 @@ def call(host, method, params=None, body=None, token=None):
         except HTTPError as error:
             if attempt == attempts - 1 or error.code not in (429, 500, 502, 503, 504):
                 raise RuntimeError(f"{method}: {error.code} {error.read().decode()[:300]}") from error
-        except (URLError, TimeoutError) as error:
+        except (OSError, HTTPException) as error:  # Any dropped or failed connection
             if attempt == attempts - 1:
                 raise RuntimeError(f"{method}: {error}") from error
         time.sleep(min(2 ** attempt, 8))
@@ -163,7 +166,7 @@ def main():
 
     if args.post and posts:
         session = call(LOGIN_HOST, "com.atproto.server.createSession",
-                       body={"identifier": handle, "password": password})
+                       body={"identifier": handle, "password": password}, retry=True)  # Safe to repeat
         did, token = session['did'], session['accessJwt']
         seen = already_reposted(LOGIN_HOST, did, since)
         posts = [p for p in posts if p['uri'] not in seen and p['author']['did'] != did]
