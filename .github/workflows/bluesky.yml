@@ -1,0 +1,20 @@
+name: Bluesky bot
+on:
+  schedule:
+    - cron: "7,37 * * * *" # Twice an hour
+  workflow_dispatch: # Adds a "Run workflow" button
+permissions: {}
+concurrency:
+  group: bluesky-bot # Never two runs at once, so no double reposts
+jobs:
+  repost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 sosweet_bluesky.py --post
+        env:
+          BLUESKY_HANDLE: ${{ secrets.BLUESKY_HANDLE }}
+          BLUESKY_APP_PASSWORD: ${{ secrets.BLUESKY_APP_PASSWORD }}
