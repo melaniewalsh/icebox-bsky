@@ -1,6 +1,7 @@
 #! /usr/bin/env python3
 """
 @sosweetbot for Bluesky: finds "This Is Just To Say" riffs and reposts them.
+Looks at the text of each post and at the alt text of its images, videos, and GIFs.
 
     python3 sosweet_bluesky.py                 # preview: print matches, repost nothing
     python3 sosweet_bluesky.py --hours 168     # preview the last week
@@ -53,6 +54,31 @@ def is_wcw(text):
     return 'so sweet and so cold' in text and 'the arms of the ocean' not in text
 
 
+def alt_texts(embed):
+    """
+    Collect the alt text of every image, video, or GIF attached to a post, however
+    deeply it's nested. GIFs keep theirs in a description starting with "Alt:".
+    """
+    if isinstance(embed, list):
+        return [alt for item in embed for alt in alt_texts(item)]
+    if not isinstance(embed, dict):
+        return []
+    found = []
+    for key, value in embed.items():
+        if isinstance(value, str):
+            if value and (key == 'alt' or (key == 'description' and value.lower().startswith('alt:'))):
+                found.append(value)
+        else:
+            found += alt_texts(value)
+    return found
+
+
+def full_text(post):
+    """The post's own words plus its alt text."""
+    record = post['record']
+    return '\n'.join([record.get('text', '')] + alt_texts(record.get('embed')))
+
+
 def is_bot(author):
     """Bluesky accounts can label themselves as bots; this replaces most of the old blocklist."""
     return author['handle'] in BLOCKED or any(
@@ -99,7 +125,7 @@ def find_posts(since):
         sys.exit("Every search failed; Bluesky may be down.")
     posts = {post['uri']: post for found in results for post in found}
     return sorted((p for p in posts.values()
-                   if p['indexedAt'] >= since and is_wcw(p['record'].get('text', '')) and not is_bot(p['author'])),
+                   if p['indexedAt'] >= since and is_wcw(full_text(p)) and not is_bot(p['author'])),
                   key=lambda p: p['indexedAt'])
 
 
@@ -119,7 +145,7 @@ def already_reposted(host, did, since):
 
 
 def timestamp(when):
-    return when.strftime('%Y-%m-%dT%H:%M:%S.000Z')
+    return when.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
 
 
 def main():
@@ -145,7 +171,7 @@ def main():
     failures = 0
     for post in posts:
         author, post_id = post['author']['handle'], post['uri'].split('/')[-1]
-        print(f"https://bsky.app/profile/{author}/post/{post_id}\n{post['record']['text']}\n")
+        print(f"https://bsky.app/profile/{author}/post/{post_id}\n{full_text(post)}\n")
         if args.post:
             try:
                 call(LOGIN_HOST, "com.atproto.repo.createRecord", token=token, body={

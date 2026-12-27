@@ -21,7 +21,8 @@ And retweet
 
 ## Bluesky version
 
-`sosweet_bluesky.py` does the same for Bluesky. It needs only Python 3.
+`sosweet_bluesky.py` does the same for Bluesky, and also
+checks alt text on images, videos, and GIFs. It needs only Python 3.
 
 Preview what it would repost (no account needed):
 
