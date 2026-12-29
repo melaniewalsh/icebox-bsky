@@ -132,19 +132,43 @@ def find_posts(since):
                   key=lambda p: p['indexedAt'])
 
 
-def already_reposted(host, did, since):
+def past_reposts(host, did, since):
     """Ask Bluesky what we've reposted, so the bot needs no database of its own."""
-    seen, cursor = set(), None
+    reposts, cursor = {}, None
     while True:
         params = {"repo": did, "collection": "app.bsky.feed.repost", "limit": 100}
         if cursor:
             params["cursor"] = cursor
         page = call(host, "com.atproto.repo.listRecords", params)
-        seen.update(r['value']['subject']['uri'] for r in page['records'])
+        for record in page['records']:
+            reposts.setdefault(record['value']['subject']['uri'], record)
         cursor = page.get('cursor')
         # Newest first: a post from inside the window can't have been reposted before it
         if not cursor or not page['records'] or page['records'][-1]['value']['createdAt'] < since:
-            return seen
+            return reposts
+
+
+def missing_reposts(did, reposts):
+    """
+    Find reposts that were saved but never showed up on our profile, so they can be redone.
+    Each is redone only once, so nobody gets repeated notifications.
+    """
+    try:
+        page = call(SEARCH_HOST, "app.bsky.feed.getAuthorFeed", {"actor": did, "limit": 100})
+    except RuntimeError as error:
+        print(f"Could not check the profile for missing reposts: {error}", file=sys.stderr)
+        return set()
+    shown = {item['post']['uri']: item['reason']['indexedAt'] for item in page['feed']
+             if item.get('reason', {}).get('$type') == 'app.bsky.feed.defs#reasonRepost'}
+    if not shown:  # An empty profile more likely means a Bluesky problem than all of them missing
+        return set()
+    # If the profile has more pages, only judge reposts recent enough to be on this one
+    oldest = min(shown.values()) if page.get('cursor') else ''
+    # Give Bluesky an hour to show a new repost
+    newest = timestamp(datetime.now(timezone.utc) - timedelta(hours=1))
+    return {uri for uri, record in reposts.items()
+            if uri not in shown and not record['value'].get('redone')
+            and oldest < record['value']['createdAt'] < newest}
 
 
 def timestamp(when):
@@ -154,7 +178,7 @@ def timestamp(when):
 def main():
     parser = argparse.ArgumentParser(description="Repost William Carlos Williams riffs on Bluesky")
     parser.add_argument('--post', action='store_true', help="really repost (default: preview only)")
-    parser.add_argument('--hours', type=float, default=24, help="how far back to look (default: 24)")
+    parser.add_argument('--hours', type=float, default=72, help="how far back to look (default: 72)")
     args = parser.parse_args()
 
     handle, password = os.environ.get('BLUESKY_HANDLE'), os.environ.get('BLUESKY_APP_PASSWORD')
@@ -168,20 +192,28 @@ def main():
         session = call(LOGIN_HOST, "com.atproto.server.createSession",
                        body={"identifier": handle, "password": password}, retry=True)  # Safe to repeat
         did, token = session['did'], session['accessJwt']
-        seen = already_reposted(LOGIN_HOST, did, since)
-        posts = [p for p in posts if p['uri'] not in seen and p['author']['did'] != did]
+        reposts = past_reposts(LOGIN_HOST, did, since)
+        missing = missing_reposts(did, reposts)
+        posts = [p for p in posts if p['author']['did'] != did
+                 and (p['uri'] not in reposts or p['uri'] in missing)]
 
     failures = 0
     for post in posts:
         author, post_id = post['author']['handle'], post['uri'].split('/')[-1]
         print(f"https://bsky.app/profile/{author}/post/{post_id}\n{full_text(post)}\n")
         if args.post:
+            record = {"$type": "app.bsky.feed.repost",
+                      "subject": {"uri": post['uri'], "cid": post['cid']}}
             try:
+                if post['uri'] in missing:  # Undo the old repost first
+                    print("(redoing: this repost never showed up on the profile)\n")
+                    call(LOGIN_HOST, "com.atproto.repo.deleteRecord", token=token, retry=True, body={
+                        "repo": did, "collection": "app.bsky.feed.repost",
+                        "rkey": reposts[post['uri']]['uri'].split('/')[-1]})
+                    record["redone"] = True  # Our own note, so it's never redone twice
+                record["createdAt"] = timestamp(datetime.now(timezone.utc))
                 call(LOGIN_HOST, "com.atproto.repo.createRecord", token=token, body={
-                    "repo": did, "collection": "app.bsky.feed.repost",
-                    "record": {"$type": "app.bsky.feed.repost",
-                               "subject": {"uri": post['uri'], "cid": post['cid']},
-                               "createdAt": timestamp(datetime.now(timezone.utc))}})
+                    "repo": did, "collection": "app.bsky.feed.repost", "record": record})
             except RuntimeError as error:  # Keep going if one repost fails
                 failures += 1
                 print(f"Could not repost: {error}", file=sys.stderr)
