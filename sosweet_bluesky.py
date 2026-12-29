@@ -15,6 +15,7 @@ Standard library only, nothing to install.
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -30,7 +31,10 @@ LOGIN_HOST = "https://bsky.social"
 # Same queries as the Twitter bot. Quotation marks ask Bluesky for the exact phrase.
 QUERIES = ['"this is just to say"', '"so sweet and so cold"', '"which you were probably"',
            "plums icebox", "plums ice box", "plum icebox", "plum ice box",
-           "William Carlos Williams plums", "William Carlos Williams plum"]
+           "William Carlos Williams plums", "William Carlos Williams plum",
+           # From Melanie's Bluesky feed
+           '"and which you were" forgive', "eaten icebox", "ate icebox", "eat icebox",
+           'eaten "ice box"', 'ate "ice box"', 'eat "ice box"']
 
 # Handles to ignore, e.g. "someplumbot.bsky.social". Accounts that label
 # themselves as bots are skipped automatically.
@@ -40,7 +44,7 @@ BLOCKED = {"yokoonobot.bsky.social", "chrisrabalais.bsky.social"}
 def is_wcw(text):
     """
     Determines whether or not the post is a William Carlos Williams parody.
-    Same rules as is_wcw() in sosweet.py.
+    Same rules as is_wcw() in sosweet.py, plus the ones from Melanie's Bluesky feed.
     """
     text = ' '.join(text.lower().split())  # Remove capital letters and excess whitespace/linebreaks
     if 'which you were probably' in text:  # Parodies of the form
@@ -49,7 +53,14 @@ def is_wcw(text):
         return True
     if 'plum' in text and 'william carlos williams' in text:  # Mentions of WCW
         return True
-    if 'this is just to say' in text and any(p in text for p in ('that were in', 'forgive me', 'and so')):
+    if 'this is just to say' in text and any(
+            p in text for p in ('that were in', 'that was', 'and which', 'forgive', 'and so')):
+        return True
+    if re.search(r'and which ?you ?were.*?forgive ?me', text):
+        return True
+    # Eating from the icebox, no plums; needs a phrase from the poem too, to skip ordinary food posts
+    if re.search(r'\b(eat|eaten|ate)\b', text) and re.search(r'\bice ?box\b', text) and any(
+            p in text for p in ('that was in', 'that were in', 'and which', 'forgive')):
         return True
     # Skip people quoting Florence and the Machine
     return 'so sweet and so cold' in text and 'the arms of the ocean' not in text
